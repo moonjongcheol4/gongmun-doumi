@@ -8,6 +8,8 @@ import json
 import os
 import sys
 
+import samtheme
+
 APP_NAME = "품의도우미"
 
 DEFAULTS = {
@@ -186,15 +188,34 @@ class Settings:
         models[provider] = cur
         self.data["models"] = models
 
+    def shared_keys(self):
+        """한결의 [설정]에 저장된 AI 키 {회사: 키}. 이 프로그램에 키가 하나도 없을 때만 빌려 쓰고, 따로 저장하지 않는다.
+        무료로 쓸 수 있는 groq·gemini 를 쓰고, 둘 다 없을 때만 다른 회사 키를 쓴다."""
+        if any(self.get_key(p) for p in (self.data.get("keys_enc") or {})):
+            return {}
+        saved = samtheme.read_json("keys.json").get("keys_enc")
+        saved = saved if isinstance(saved, dict) else {}
+        for group in (("groq", "gemini"), ("mistral", "openrouter", "anthropic", "openai")):
+            keys = {p: decrypt_key(saved[p]) for p in group if isinstance(saved.get(p), str)}
+            keys = {p: k for p, k in keys.items() if k}
+            if keys:
+                return keys
+        return {}
+
+    def shared_providers(self):
+        return set(self.shared_keys())
+
     def active_configs(self):
-        """키가 들어 있는 회사들 (Gemini → Groq → 기타 순서)"""
+        """키가 들어 있는 회사들 (Gemini → Groq → 기타 순서). 여기에 키가 없으면 한결의 키."""
+        shared = self.shared_keys()
         order = ["groq", "gemini"] if self.data.get("priority", "groq") == "groq" else ["gemini", "groq"]
         extra = self.data.get("extra_provider")
         if extra and extra not in order:
             order.append(extra)
+        order += [p for p in shared if p not in order]
         out = []
         for p in order:
-            key = self.get_key(p)
+            key = self.get_key(p) or shared.get(p, "")
             if key:
                 m = self.get_model(p)
                 out.append({"provider": p, "key": key, "model": m.get("model", ""),

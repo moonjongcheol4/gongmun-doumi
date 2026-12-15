@@ -1,4 +1,4 @@
-"""공문 도우미 - 장바구니 캡처로 에듀파인 품목내역 엑셀과 품의 제목·개요를 만들어 주는 프로그램."""
+"""한결 공문 - 장바구니 캡처로 에듀파인 품목내역 엑셀과 품의 제목·개요를 만들어 주는 프로그램."""
 import os
 import subprocess
 import sys
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 import ai_client
 import core
+import samtheme
 import theme
 from ai_client import short_name
 from ai_page import AIPage
@@ -23,8 +24,8 @@ from settings import Settings
 from theme import MessageBox
 from ui_common import qimage_to_jpeg, run_in_thread
 
-APP_TITLE = "공문 도우미"
-VERSION = "2.0.0"
+APP_TITLE = "공문"
+VERSION = "2.1.0"
 
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif")
 MAX_IMAGES = 10
@@ -184,7 +185,7 @@ class KeyRow(QWidget):
         if not p:
             self._set_status("사용 안 함")
         elif not text.strip():
-            self._set_status("키 없음")
+            self._set_status("한결의 키 사용 중" if p in self.s.shared_providers() else "키 없음")
         else:
             d = ai_client.detect_provider(text)
             if d and d != p:
@@ -257,7 +258,8 @@ class SettingsDialog(QDialog):
         prow.addWidget(self.priority, 1)
         bl.addLayout(prow)
         bl.addWidget(QLabel("키를 넣은 AI 모두에게 동시에 보내고, 늦게 온 답으로 합계를 한 번 더 확인합니다.\n"
-                            "키는 하나만 넣어도 됩니다. 키를 넣은 뒤 [연결 확인] → 아래 [저장]을 눌러 주세요.",
+                            "키는 하나만 넣어도 됩니다. 키를 넣은 뒤 [연결 확인] → 아래 [저장]을 눌러 주세요.\n"
+                            "여기에 키가 하나도 없으면 한결의 [설정]에 저장한 키를 씁니다.",
                             objectName="hint"))
         self.rows_ai = [KeyRow(self, self.s, "gemini"), KeyRow(self, self.s, "groq"),
                         KeyRow(self, self.s, "extra")]
@@ -419,9 +421,9 @@ class MainWindow(QMainWindow):
         self.body_manual = False
         self._filling = False
         self.run_id = 0
-        self.setWindowTitle(f"{APP_TITLE} {VERSION}")
+        self.setWindowTitle(f"{APP_TITLE} · 품의 {VERSION}")
         self.resize(1320, 880)
-        icon_path = resource_path("icon.ico")
+        icon_path = samtheme.icon_path("pumui", resource_path("icon.ico"))
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
         self.wait_timer = QTimer(self)

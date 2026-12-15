@@ -1,14 +1,15 @@
-"""공문 도우미 겉모습 (색·글꼴·안내 창). 기준 문서: 디자인규칙.md"""
+"""한결 공문 겉모습 (색·글꼴·안내 창). 기준 문서: 디자인규칙.md"""
 import os
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout
 
+import samtheme
 from excel_out import resource_path
 
 # ---------------- 색 ----------------
-MAIN = "#2C3E66"          # 공문 도우미 대표색 (남색): 주요 버튼, 선택된 탭 밑줄
+MAIN = "#2C3E66"          # 공문 대표색 (남색): 주요 버튼, 선택된 탭 밑줄
 MAIN_HOVER = "#28385C"    # 대표색을 약 10% 어둡게
 BG = "#F3F4F1"
 CARD = "#FFFFFF"
@@ -22,12 +23,16 @@ ALERT_BG = "#FCEFD9"
 ERROR = "#C0392B"
 
 INPUT_FONT = "맑은 고딕"   # 입력칸·표·목록
-jua = INPUT_FONT          # load_fonts()가 내장 주아체 이름으로 바꾼다
+jua = INPUT_FONT          # 화면 글꼴 이름. load_fonts()가 한결 글꼴이나 내장 주아체로 바꾼다
 
 
 def load_fonts():
-    """프로그램 안에 든 주아체를 불러온다. 실패하면 맑은 고딕을 쓴다."""
+    """화면 글꼴: 한결에서 고른 글꼴 → 없으면 프로그램 안에 든 주아체 → 그것도 안 되면 맑은 고딕."""
     global jua
+    name, _ = samtheme.load_font()
+    if name:
+        jua = name
+        return jua
     font_id = QFontDatabase.addApplicationFont(resource_path("assets", "Jua-Regular.ttf"))
     families = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
     if families:
