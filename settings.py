@@ -17,7 +17,8 @@ DEFAULTS = {
     "model": "",                # 비워 두면 연결 확인 때 자동 선택
     "fallback_models": None,    # 주 모델이 바쁠 때 대신 쓸 모델 목록
     "keys_enc": {},             # 회사별 암호화된 키 {"gemini": "...", "groq": "...", ...}
-    "models": {},               # 회사별 {"model": 기본 모델, "fallbacks": [대신 쓸 모델]}
+    "models": {},               # 회사별 {"model": 사진 읽는 모델, "fallbacks": [대신 쓸 모델],
+                                #         "text": {"model": 글 쓰는 모델, "fallbacks": [...]}}
     "extra_provider": "",       # 세 번째 칸(기타 회사)에 고른 회사
     "priority": "groq",         # 먼저 쓸 AI: groq(빠름) / gemini(정확)
     "shipping_mode": "after",   # after: 해당 업체 품목 바로 다음 줄 / bottom: 맨 아래 한 줄 / exclude: 빼기
@@ -30,6 +31,9 @@ DEFAULTS = {
     "save_dir": "",             # 비워 두면 바탕화면
     "open_folder_after_save": True,
     "privacy_notice_seen": False,
+    "ai_template": "",          # [공문(AI)]에서 마지막에 고른 틀 이름
+    "hangul_checked": False,    # 한글 도우미 설정을 가져와 봤는지 (처음 켤 때 한 번만)
+    "last_tab": "ai",           # 마지막에 본 탭: ai / pumui / gongmun
 }
 
 
@@ -42,6 +46,11 @@ def _config_dir():
 
 def config_path():
     return os.path.join(_config_dir(), "settings.json")
+
+
+def hangul_settings_path():
+    """공문 쓰기가 원래 들어 있던 '한글 도우미'의 설정 파일"""
+    return os.path.join(os.environ.get("APPDATA") or "", "한글도우미", "settings.json")
 
 
 # ---------------- 윈도우 DPAPI ----------------
@@ -119,6 +128,26 @@ class Settings:
     def __setitem__(self, k, v):
         self.data[k] = v
 
+    def import_from_hangul(self):
+        """처음 켤 때 한 번, 한글 도우미의 [AI로 쓰기]에서 마지막에 고른 틀을 이어받는다.
+
+        API 키는 가져오지 않는다 (이 프로그램에 넣은 키가 원본).
+        금액 표기 설정(money_il_before_cheon)도 가져오지 않는다. 품의·공문 모두 '일천'으로 정했다."""
+        if self["hangul_checked"]:
+            return
+        self["hangul_checked"] = True
+        try:
+            with open(hangul_settings_path(), encoding="utf-8-sig") as f:
+                name = json.load(f)["ai_writer"]["template"]
+            if isinstance(name, str) and not self["ai_template"]:
+                self["ai_template"] = name
+        except (OSError, ValueError, KeyError, TypeError):
+            pass   # 한글 도우미를 쓰지 않았거나 읽을 수 없으면 그냥 넘어간다
+        try:
+            self.save()
+        except OSError:
+            pass
+
     def _migrate(self):
         """예전 버전(키 하나만 저장)의 설정을 회사별 저장 방식으로 옮긴다."""
         old = self.data.get("api_key_enc")
@@ -170,6 +199,24 @@ class Settings:
                 m = self.get_model(p)
                 out.append({"provider": p, "key": key, "model": m.get("model", ""),
                             "fallbacks": m.get("fallbacks") or []})
+        return out
+
+    def set_text_model(self, provider, picked):
+        """공문 쓰기용 모델 저장 (picked: ai_client.pick_text_models 결과)"""
+        models = dict(self.data.get("models") or {})
+        models[provider] = dict(models.get(provider) or {},
+                                text={"model": picked["model"], "fallbacks": list(picked.get("fallbacks") or [])})
+        self.data["models"] = models
+
+    def text_configs(self):
+        """공문 쓰기(ai_client.ask)용: 글은 글 쓰는 모델로, 사진이 있으면 사진 읽는 모델(품의와 같은 것)로.
+        글 쓰는 모델이 아직 없으면(예전 설정) 비워 두고, ask 가 처음 한 번 골라 준다."""
+        out = []
+        for c in self.active_configs():
+            text = self.get_model(c["provider"]).get("text") or {}
+            out.append({"provider": c["provider"], "key": c["key"], "model": text.get("model", ""),
+                        "fallbacks": text.get("fallbacks") or [],
+                        "vision": [m for m in [c["model"]] + c["fallbacks"] if m]})
         return out
 
     @property

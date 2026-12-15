@@ -1,6 +1,8 @@
 """품목 정리·금액 계산·품의 제목/본문 만들기 (AI를 쓰지 않는 부분)."""
 from dataclasses import dataclass, field
 
+import convert
+
 
 @dataclass
 class Row:
@@ -162,39 +164,6 @@ def mismatch_count(ai: dict) -> int:
     return bad
 
 
-# ------------------------------------------------------------------
-_DIGITS = "영일이삼사오육칠팔구"
-_SMALL = ["", "십", "백", "천"]
-_BIG = ["", "만", "억", "조", "경"]
-
-
-def korean_amount(n: int) -> str:
-    """55000 → '오만오천' (앞의 '금', 뒤의 '원'은 붙이지 않음)"""
-    n = int(n)
-    if n == 0:
-        return "영"
-    parts = []
-    big = 0
-    while n > 0:
-        group = n % 10000
-        n //= 10000
-        if group:
-            s = ""
-            for i in range(3, -1, -1):
-                d = (group // (10 ** i)) % 10
-                if d == 0:
-                    continue
-                if d == 1 and i > 0:
-                    s += _SMALL[i]
-                else:
-                    s += _DIGITS[d] + _SMALL[i]
-            if big > 0 and group == 1:
-                s = "일"
-            parts.append(s + _BIG[big])
-        big += 1
-    return "".join(reversed(parts))
-
-
 def total_of(rows) -> int:
     return sum(r.amount for r in rows)
 
@@ -220,8 +189,7 @@ def make_title(business: str) -> str:
 
 
 def budget_text(rows) -> str:
-    total = total_of(rows)
-    return f"금{total:,}원(금{korean_amount(total)}원)"
+    return convert.format_money(total_of(rows))
 
 
 def make_body(rows, purpose="", use_date="", store="", related="학교교육계획", count_word="종",
@@ -264,26 +232,9 @@ def edufine_bytes(text: str) -> int:
 # ------------------------------------------------------------------
 # 날짜를 공문 형식으로: '12월 21일' → '2026. 12. 21.(월)'
 # ------------------------------------------------------------------
-_WEEK = "월화수목금토일"
 _DATE_RE = re.compile(
     r"(?:(?P<y>\d{4})\s*(?:년|[./-])\s*)?(?P<m>\d{1,2})\s*(?:월|[./-])\s*(?P<d>\d{1,2})\s*(?:일|\.)?"
     r"(?:\s*\(\s*[월화수목금토일]\s*\))?")
-
-
-def _one_date(y, m, d, today):
-    import datetime as dt
-    if y is None:
-        y = today.year
-        try:
-            if (dt.date(y, m, d) - today).days < -60:   # 많이 지난 날짜면 내년으로 봄 (12월에 '1월 5일' 등)
-                y += 1
-        except ValueError:
-            return None
-    try:
-        day = dt.date(y, m, d)
-    except ValueError:
-        return None
-    return day
 
 
 def format_date(text, today=None) -> str:
@@ -305,14 +256,18 @@ def format_date(text, today=None) -> str:
     out, last, prev = [], 0, None
     for i, mt in enumerate(found):
         y = int(mt.group("y")) if mt.group("y") else None
-        day = _one_date(y, int(mt.group("m")), int(mt.group("d")), today)
+        mo, dd = int(mt.group("m")), int(mt.group("d"))
+        try:
+            day = dt.date(y, mo, dd) if y is not None else convert.guess_year(mo, dd, today)
+        except ValueError:
+            continue
         if day is None:
             continue
         if prev and y is None and day < prev:        # '12월 30일~1월 2일' 처럼 해를 넘기는 기간
             day = day.replace(year=prev.year + 1)
-        txt = f"{day.year}. {day.month}. {day.day}.({_WEEK[day.weekday()]})"
+        txt = convert.format_date(day)
         if prev and prev.year == day.year:            # 기간의 뒷날짜는 연도 생략
-            txt = f"{day.month}. {day.day}.({_WEEK[day.weekday()]})"
+            txt = f"{day.month}. {day.day}.({convert.WEEKDAYS[day.weekday()]})"
         out.append(s[last:mt.start()])
         out.append(txt)
         last, prev = mt.end(), day

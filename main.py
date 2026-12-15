@@ -1,90 +1,33 @@
-"""품의 도우미 - 장바구니 캡처로 에듀파인 품목내역 엑셀과 품의 제목·개요를 만들어 주는 프로그램."""
+"""공문 도우미 - 장바구니 캡처로 에듀파인 품목내역 엑셀과 품의 제목·개요를 만들어 주는 프로그램."""
 import os
 import subprocess
 import sys
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTableWidget,
+    QListWidgetItem, QMainWindow, QPlainTextEdit, QPushButton, QSplitter, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget, QScrollArea, QTabWidget,
 )
 
 import ai_client
 import core
+import theme
+from ai_client import short_name
+from ai_page import AIPage
 from excel_out import load_excel, resource_path, save_excel
+from gongmun_page import GongmunPage
 from settings import Settings
+from theme import MessageBox
+from ui_common import qimage_to_jpeg, run_in_thread
 
-APP_TITLE = "품의 도우미"
-VERSION = "1.2.0"
+APP_TITLE = "공문 도우미"
+VERSION = "2.0.0"
 
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif")
 MAX_IMAGES = 10
-MAX_WIDTH = 2000
-
-STYLE = """
-* { font-family: 'Malgun Gothic', '맑은 고딕', 'Noto Sans CJK KR', sans-serif; font-size: 10pt; color: #1f2430; }
-QMainWindow, QDialog { background: #eef1f6; }
-QWidget#panel { background: #ffffff; border: 1px solid #dde2ea; border-radius: 12px; }
-QWidget#subpanel { background: #f6f8fb; border: 1px solid #e3e7ee; border-radius: 10px; }
-QLabel#appTitle { font-size: 15pt; font-weight: 700; color: #16203a; }
-QLabel#appSub { color: #6b7385; }
-QLabel#step { font-size: 11pt; font-weight: 700; color: #16203a; }
-QLabel#rowTitle { font-weight: 700; color: #2456c9; }
-QLabel#hint { color: #6b7385; font-size: 9pt; }
-QLabel#total { font-size: 12pt; font-weight: 700; color: #2456c9; }
-QLabel#status { color: #6b7385; padding: 4px 10px; border: 1px solid #d5dbe5; border-radius: 10px; background: #f6f8fb; }
-QLabel#statusOk { color: #17723f; padding: 4px 10px; border: 1px solid #9fd8b6; border-radius: 10px; background: #eaf8f0; }
-QLabel#verifyOk { color: #17723f; font-size: 9pt; }
-QLabel#verifyWait { color: #6b7385; font-size: 9pt; }
-QLabel#warn { background: #fff7de; color: #6d5200; border: 1px solid #f0d58a; border-radius: 8px; padding: 8px; }
-QLabel#bytes { color: #6b7385; font-size: 9pt; }
-QLabel#bytesOver { color: #d23c3c; font-size: 9pt; font-weight: 700; }
-QLineEdit, QPlainTextEdit, QComboBox {
-    background: #ffffff; border: 1px solid #cfd6e2; border-radius: 8px; padding: 6px 8px;
-    selection-background-color: #bcd2ff; selection-color: #1f2430;
-}
-QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus { border: 1px solid #2f6fe4; }
-QLineEdit:disabled { background: #f1f3f7; color: #9aa2b1; }
-QComboBox QAbstractItemView { background: #ffffff; border: 1px solid #cfd6e2; selection-background-color: #dce8ff; }
-QPushButton {
-    background: #ffffff; border: 1px solid #cfd6e2; border-radius: 8px; padding: 7px 14px;
-}
-QPushButton:hover { background: #f0f4fb; border-color: #aebbd2; }
-QPushButton:disabled { color: #a2a9b6; background: #f3f5f8; }
-QPushButton#primary { background: #2f6fe4; color: #ffffff; border: none; font-weight: 700; padding: 11px; font-size: 11pt; }
-QPushButton#primary:hover { background: #2560cc; }
-QPushButton#primary:disabled { background: #9dbaf0; color: #ffffff; }
-QPushButton#accent { background: #23945a; color: #ffffff; border: none; font-weight: 700; }
-QPushButton#accent:hover { background: #1d7f4d; }
-QPushButton#ai { background: #eef4ff; color: #2456c9; border: 1px solid #b9cdf5; font-weight: 700; }
-QPushButton#ai:hover { background: #e0ebff; }
-QPushButton#ai:disabled { color: #8ea6d8; }
-QPushButton#small { padding: 5px 10px; font-size: 9pt; }
-QTableWidget {
-    background: #ffffff; border: 1px solid #d5dbe5; border-radius: 8px; gridline-color: #e6eaf0;
-    selection-background-color: #dce8ff; selection-color: #1f2430; alternate-background-color: #f8fafd;
-}
-QHeaderView::section { background: #eef2f8; color: #3a4357; border: none; border-right: 1px solid #dde2ea; border-bottom: 1px solid #dde2ea; padding: 6px; font-weight: 700; }
-QTableCornerButton::section { background: #eef2f8; border: none; }
-QHeaderView { background: #ffffff; }
-QHeaderView::section:vertical { background: #f6f8fb; color: #8a93a6; font-weight: 400; padding: 0 6px; }
-QListWidget#drop { background: #f8fafd; border: 2px dashed #c3cddd; border-radius: 10px; }
-QListWidget#drop[hover="true"] { border: 2px dashed #2f6fe4; background: #eef4ff; }
-QTabWidget::pane { border: none; }
-QTabBar::tab { background: #e3e8f0; color: #4a5368; padding: 8px 18px; border-top-left-radius: 8px; border-top-right-radius: 8px; margin-right: 4px; }
-QTabBar::tab:selected { background: #ffffff; color: #16203a; font-weight: 700; }
-QScrollArea { background: transparent; border: none; }
-QScrollArea > QWidget > QWidget { background: transparent; }
-QScrollBar:vertical { background: transparent; width: 10px; }
-QScrollBar::handle:vertical { background: #c6cedb; border-radius: 5px; min-height: 30px; }
-QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
-QCheckBox::indicator { width: 16px; height: 16px; }
-QSplitter::handle { background: transparent; }
-QStatusBar { color: #3a4357; }
-"""
 
 COLS = ["내용", "규격", "수량", "단위", "예상단가", "예상금액"]
 C_NAME, C_SPEC, C_QTY, C_UNIT, C_PRICE, C_AMT = range(6)
@@ -93,19 +36,6 @@ C_NAME, C_SPEC, C_QTY, C_UNIT, C_PRICE, C_AMT = range(6)
 # ------------------------------------------------------------------
 # 이미지 처리
 # ------------------------------------------------------------------
-def qimage_to_png(img: QImage) -> bytes:
-    """AI로 보낼 사진: 너무 크면 줄이고, 용량이 작은 JPG로 바꿔 빨리 보낸다."""
-    if img.width() > MAX_WIDTH:
-        img = img.scaledToWidth(MAX_WIDTH, Qt.SmoothTransformation)
-    if img.hasAlphaChannel():
-        img = img.convertToFormat(QImage.Format_RGB32)
-    ba = QByteArray()
-    buf = QBuffer(ba)
-    buf.open(QIODevice.WriteOnly)
-    img.save(buf, "JPG", 90)
-    return bytes(ba)
-
-
 def pdf_to_pngs(path):
     import pymupdf
     out = []
@@ -114,47 +44,6 @@ def pdf_to_pngs(path):
             pix = page.get_pixmap(dpi=150)
             out.append(pix.tobytes("png"))
     return out
-
-
-# ------------------------------------------------------------------
-# 백그라운드 작업 (화면이 멈추지 않게)
-# ------------------------------------------------------------------
-class Worker(QObject):
-    done = Signal(object)
-    failed = Signal(str)
-    progress = Signal(str)
-
-    def __init__(self, fn, *args, with_progress=False):
-        super().__init__()
-        self.fn, self.args, self.with_progress = fn, args, with_progress
-
-    def run(self):
-        try:
-            if self.with_progress:
-                self.done.emit(self.fn(*self.args, progress=self.progress.emit))
-            else:
-                self.done.emit(self.fn(*self.args))
-        except ai_client.AIError as e:
-            self.failed.emit(str(e))
-        except Exception as e:  # 예상 못한 오류
-            self.failed.emit(f"예상하지 못한 오류가 났습니다.\n{type(e).__name__}: {e}")
-
-
-def run_in_thread(owner, fn, args, on_done, on_fail, on_progress=None):
-    thread = QThread(owner)
-    worker = Worker(fn, *args, with_progress=on_progress is not None)
-    worker.moveToThread(thread)
-    if on_progress:
-        worker.progress.connect(on_progress)
-    thread.started.connect(worker.run)
-    worker.done.connect(on_done)
-    worker.failed.connect(on_fail)
-    worker.done.connect(thread.quit)
-    worker.failed.connect(thread.quit)
-    thread.finished.connect(worker.deleteLater)
-    thread.finished.connect(thread.deleteLater)
-    owner._jobs = getattr(owner, "_jobs", []) + [(thread, worker)]
-    thread.start()
 
 
 # ------------------------------------------------------------------
@@ -205,9 +94,10 @@ class DropList(QListWidget):
     def paintEvent(self, e):
         super().paintEvent(e)
         if self.count() == 0:
-            from PySide6.QtGui import QPainter, QColor
+            from PySide6.QtGui import QFont, QPainter
             p = QPainter(self.viewport())
-            p.setPen(QColor("#8a93a6"))
+            p.setPen(QColor(theme.SUB))
+            p.setFont(QFont(theme.jua, 10))
             p.drawText(self.viewport().rect(), Qt.AlignCenter,
                        "장바구니를 캡처한 뒤 Ctrl+V\n또는 사진·PDF 파일을 끌어다 놓기")
 
@@ -222,7 +112,7 @@ class KeyRow(QWidget):
     def __init__(self, dialog, settings: Settings, slot):
         super().__init__()
         self.dlg, self.s, self.slot = dialog, settings, slot
-        self._fallbacks = None
+        self._fallbacks = self._text = None
         self.setObjectName("keyrow")
         g = QGridLayout(self)
         g.setContentsMargins(0, 6, 0, 6)
@@ -277,7 +167,7 @@ class KeyRow(QWidget):
         m = self.s.get_model(p) if p else {}
         if m.get("model"):
             self.model.addItem(m["model"])
-        self._fallbacks = None
+        self._fallbacks = self._text = None
         if p and self.key.text() and m.get("model"):
             self._set_status("✓ 연결됨", True)
         else:
@@ -311,18 +201,19 @@ class KeyRow(QWidget):
         run_in_thread(self, ai_client.test_connection, (key, self.provider()), self._ok, self._fail)
 
     def _ok(self, res):
-        provider, chosen, models, fallbacks = res
-        self._fallbacks = fallbacks
+        _, picked = res
+        chosen = picked["model"]
+        self._fallbacks, self._text = picked["fallbacks"], picked["text"]
         self.test_btn.setEnabled(True)
         self.model.clear()
-        self.model.addItems(models or [chosen])
+        self.model.addItems(picked["shown"] or [chosen])
         self.model.setCurrentText(chosen)
         self._set_status("✓ 연결됨", True)
 
     def _fail(self, msg):
         self.test_btn.setEnabled(True)
         self._set_status("✗ 연결 실패")
-        QMessageBox.warning(self.dlg, "연결 확인", msg)
+        MessageBox.warning(self.dlg, "연결 확인", msg)
 
     def save(self):
         p = self.provider()
@@ -338,6 +229,8 @@ class KeyRow(QWidget):
         fb = [m for m in self._fallbacks if m != model] if self._fallbacks is not None else None
         if model or fb is not None:
             self.s.set_model(p, model, fb)
+        if self._text:
+            self.s.set_text_model(p, self._text)      # 공문 쓰기용 모델
 
 
 class SettingsDialog(QDialog):
@@ -448,12 +341,12 @@ class SettingsDialog(QDialog):
 
     def reject(self):
         if not self._saved and self._changed_keys():
-            ans = QMessageBox.question(self, "설정", "바꾼 API 키를 저장할까요?",
-                                       QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
-            if ans == QMessageBox.Save:
+            ans = MessageBox.question(self, "설정", "바꾼 API 키를 저장할까요?",
+                                       MessageBox.Save | MessageBox.Discard | MessageBox.Cancel)
+            if ans == MessageBox.Save:
                 self._save()
                 return
-            if ans == QMessageBox.Cancel:
+            if ans == MessageBox.Cancel:
                 return
         super().reject()
 
@@ -473,7 +366,7 @@ class SettingsDialog(QDialog):
 
 
 def show_key_help(parent):
-    QMessageBox.information(parent, "무료 API 키 받는 방법", (
+    MessageBox.information(parent, "무료 API 키 받는 방법", (
         "[구글 Gemini] 글자 읽기가 가장 정확합니다. 사람이 몰리면 느릴 수 있어요.\n"
         "  aistudio.google.com → 구글 로그인 → Get API key → Create API key\n"
         "  → 'AQ.…'(예전에는 'AIza…')로 시작하는 키 복사\n\n"
@@ -487,17 +380,20 @@ def show_key_help(parent):
 
 
 PRIVACY_TEXT = (
-    "이 프로그램은 넣은 장바구니 사진을 설정한 AI 회사(구글·Groq 등)로 보내 글자를 읽습니다.\n\n"
-    "• 캡처에 이름·주소·전화번호 같은 개인정보가 보이면 그 부분은 빼고 캡처해 주세요.\n"
+    "이 프로그램은 넣은 사진과 [공문(AI)]에 쓴 메모를 설정한 AI 회사(구글·Groq 등)로 보냅니다.\n\n"
+    "• 사진이나 메모에 이름·주소·전화번호 같은 개인정보가 있으면 그 부분은 빼고 넣어 주세요.\n"
     "• API 키는 이 컴퓨터에만 암호화해서 저장되고, 다른 곳으로 보내지 않습니다.\n"
-    "• AI가 숫자를 잘못 읽을 수 있으니, 엑셀로 저장하기 전에 표를 꼭 확인해 주세요."
+    "• AI가 숫자를 잘못 읽을 수 있으니, 저장하거나 복사하기 전에 내용을 꼭 확인해 주세요."
 )
 
 PREFER_SECONDS = 20
 
-
-def short_name(p):
-    return ai_client.PROVIDER_NAMES.get(p, p).split(" (")[0]
+# 탭: (설정에 저장하는 이름, 탭 글자, 제목 아래 설명)
+TABS = (
+    ("ai", "공문(AI)", "메모와 사진 → AI가 쓴 공문 본문"),
+    ("pumui", "품의(AI)", "장바구니 캡처 → 에듀파인 품목내역 엑셀 + 품의 제목·개요"),
+    ("gongmun", "공문 틀", "틀을 누르면 공문 본문 복사 → 기안기에 Ctrl+V"),
+)
 
 
 def read_job(cfg, images, run_id):
@@ -517,6 +413,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.s = Settings()
+        self.s.import_from_hangul()
         self.images = []          # [(mime, bytes)]
         self.auto_store = ""
         self.body_manual = False
@@ -544,8 +441,9 @@ class MainWindow(QMainWindow):
         top = QHBoxLayout()
         tl = QVBoxLayout()
         tl.setSpacing(0)
-        tl.addWidget(QLabel("품의 도우미", objectName="appTitle"))
-        tl.addWidget(QLabel("장바구니 캡처 → 에듀파인 품목내역 엑셀 + 품의 제목·개요", objectName="appSub"))
+        tl.addWidget(QLabel(APP_TITLE, objectName="appTitle"))
+        self.sub = QLabel("", objectName="appSub")
+        tl.addWidget(self.sub)
         top.addLayout(tl)
         top.addStretch(1)
         self.status = QLabel("", objectName="status")
@@ -555,13 +453,57 @@ class MainWindow(QMainWindow):
         top.addWidget(sbtn)
         outer.addLayout(top)
 
+        self.tabs = QTabWidget()
+        pages = {"pumui": self._pumui_page, "gongmun": self._gongmun_page, "ai": self._ai_page}
+        for key, label, _ in TABS:
+            self.tabs.addTab(pages[key](), label)
+        keys = [t[0] for t in TABS]
+        last = self.s["last_tab"]
+        self.tabs.setCurrentIndex(keys.index(last) if last in keys else 0)
+        heights = []   # 탭마다 설명 줄 높이가 달라 탭 줄이 움직이지 않게 가장 높은 값으로 고정
+        self.sub.ensurePolished()
+        for _, _, text in TABS:
+            self.sub.setText(text)
+            heights.append(self.sub.sizeHint().height())
+        self.sub.setFixedHeight(max(heights))
+        self.sub.setText(TABS[self.tabs.currentIndex()][2])
+        self.tabs.currentChanged.connect(self._tab_changed)
+        outer.addWidget(self.tabs, 1)
+        self.setCentralWidget(root)
+
+    def current_tab(self):
+        return TABS[self.tabs.currentIndex()][0]
+
+    def _tab_changed(self, i):
+        """제목 아래 설명을 바꾸고, 다음에 켤 때 보여 줄 탭을 기억한다."""
+        self.sub.setText(TABS[i][2])
+        self.s["last_tab"] = TABS[i][0]
+        try:
+            self.s.save()
+        except OSError:
+            pass   # 탭을 기억하지 못해도 쓰는 데는 문제없다
+
+    def _pumui_page(self):
         split = QSplitter(Qt.Horizontal)
         split.setHandleWidth(12)
         split.addWidget(self._left_panel())
         split.addWidget(self._right_panel())
         split.setSizes([360, 960])
-        outer.addWidget(split, 1)
-        self.setCentralWidget(root)
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 12, 0, 0)
+        lay.addWidget(split)
+        return page
+
+    def _gongmun_page(self):
+        page = GongmunPage()
+        page.message.connect(lambda text: self.statusBar().showMessage(text, 8000))
+        return page
+
+    def _ai_page(self):
+        self.ai_page = AIPage(self.s)
+        self.ai_page.needSettings.connect(self.open_settings)
+        return self.ai_page
 
     def _left_panel(self):
         w = QWidget(objectName="panel")
@@ -588,9 +530,8 @@ class MainWindow(QMainWindow):
         self.run_btn.clicked.connect(self.run_ai)
         lay.addWidget(self.run_btn)
 
-        line = QFrame()
-        line.setFrameShape(QFrame.HLine)
-        line.setStyleSheet("color:#e3e7ee")
+        line = QFrame(objectName="line")
+        line.setFixedHeight(1)
         lay.addWidget(line)
         lay.addWidget(QLabel("또는 직접 쓴 품목내역 엑셀", objectName="rowTitle"))
         lay.addWidget(QLabel("에듀파인에 올릴 엑셀을 불러오면 금액을 검토하고\n본문만 써 줍니다. (AI 읽기 없이 바로)",
@@ -653,14 +594,12 @@ class MainWindow(QMainWindow):
         br.addLayout(tv)
         br.addStretch(1)
         self.save_btn = QPushButton("엑셀로 저장 (에듀파인 '품목내역(통합)' 양식)")
-        self.save_btn.setObjectName("accent")
         self.save_btn.clicked.connect(self.save_xlsx)
         br.addWidget(self.save_btn)
         lay.addLayout(br)
 
-        line = QFrame()
-        line.setFrameShape(QFrame.HLine)
-        line.setStyleSheet("color:#e3e7ee")
+        line = QFrame(objectName="line")
+        line.setFixedHeight(1)
         lay.addWidget(line)
 
         lay.addWidget(QLabel("③ 품의 제목·개요 (복사해서 에듀파인에 붙여넣기)", objectName="step"))
@@ -718,7 +657,6 @@ class MainWindow(QMainWindow):
         self.use_date.textChanged.connect(self.update_date_hint)
         ql.addSpacing(4)
         self.write_btn = QPushButton("✨ AI로 제목·개요 쓰기")
-        self.write_btn.setObjectName("ai")
         self.write_btn.clicked.connect(self.write_with_ai)
         ql.addWidget(self.write_btn)
         self.reset_body_btn = QPushButton("기본 틀로 되돌리기")
@@ -752,7 +690,7 @@ class MainWindow(QMainWindow):
     # ---------------- 사진 ----------------
     def _add_png(self, png: bytes, label: str):
         if len(self.images) >= MAX_IMAGES:
-            QMessageBox.information(self, APP_TITLE, f"사진은 한 번에 {MAX_IMAGES}장까지 넣을 수 있습니다.")
+            MessageBox.information(self, APP_TITLE, f"사진은 한 번에 {MAX_IMAGES}장까지 넣을 수 있습니다.")
             return False
         self.images.append(("image/jpeg", png))
         pm = QPixmap()
@@ -764,7 +702,7 @@ class MainWindow(QMainWindow):
     def add_qimage(self, img: QImage, label=None):
         if img.isNull():
             return
-        self._add_png(qimage_to_png(img), label or f"캡처 {len(self.images) + 1}")
+        self._add_png(qimage_to_jpeg(img), label or f"캡처 {len(self.images) + 1}")
 
     def add_files(self, paths):
         for p in paths:
@@ -777,16 +715,16 @@ class MainWindow(QMainWindow):
                 if low.endswith(".pdf"):
                     for i, png in enumerate(pdf_to_pngs(p), 1):
                         img = QImage.fromData(png)
-                        if not self._add_png(qimage_to_png(img), f"{name[:14]} p{i}"):
+                        if not self._add_png(qimage_to_jpeg(img), f"{name[:14]} p{i}"):
                             return
                 elif low.endswith(IMAGE_EXT):
                     img = QImage(p)
                     if img.isNull():
                         raise ValueError("그림을 열 수 없음")
-                    if not self._add_png(qimage_to_png(img), name[:18]):
+                    if not self._add_png(qimage_to_jpeg(img), name[:18]):
                         return
             except Exception as e:
-                QMessageBox.warning(self, APP_TITLE, f"'{name}' 파일을 열지 못했습니다.\n{e}")
+                MessageBox.warning(self, APP_TITLE, f"'{name}' 파일을 열지 못했습니다.\n{e}")
 
     def pick_excel(self):
         f, _ = QFileDialog.getOpenFileName(self, "품목내역 엑셀 불러오기", self.s.save_dir(), "엑셀 (*.xls *.xlsx *.xlsm)")
@@ -794,13 +732,13 @@ class MainWindow(QMainWindow):
             self.import_excel(f)
 
     def import_excel(self, path):
-        if self.table.rowCount() and QMessageBox.question(
-                self, APP_TITLE, "지금 표의 내용을 엑셀 내용으로 바꿀까요?") != QMessageBox.Yes:
+        if self.table.rowCount() and MessageBox.question(
+                self, APP_TITLE, "지금 표의 내용을 엑셀 내용으로 바꿀까요?") != MessageBox.Yes:
             return
         try:
             rows, issues = load_excel(path)
         except Exception as e:
-            QMessageBox.warning(self, APP_TITLE, f"엑셀을 읽지 못했습니다.\n{e}")
+            MessageBox.warning(self, APP_TITLE, f"엑셀을 읽지 못했습니다.\n{e}")
             return
         self.run_id += 1          # 진행 중인 AI 읽기 결과는 무시
         self._reset_run_btn()
@@ -826,6 +764,12 @@ class MainWindow(QMainWindow):
 
     def paste_clipboard(self):
         focus = QApplication.focusWidget()
+        if self.current_tab() != "pumui":   # 다른 탭에서 누른 Ctrl+V가 장바구니 사진으로 들어가지 않게
+            if isinstance(focus, (QLineEdit, QPlainTextEdit)):
+                focus.paste()
+            elif self.current_tab() == "ai":
+                self.ai_page.paste_image()
+            return
         md = QApplication.clipboard().mimeData()
         if md.hasImage():
             self.add_qimage(QImage(md.imageData()))
@@ -836,7 +780,7 @@ class MainWindow(QMainWindow):
         elif self.table.hasFocus():
             pass
         else:
-            QMessageBox.information(self, APP_TITLE, "클립보드에 사진이 없습니다.\n"
+            MessageBox.information(self, APP_TITLE, "클립보드에 사진이 없습니다.\n"
                                     "윈도우 캡처(Win+Shift+S)로 장바구니를 찍은 뒤 다시 눌러 주세요.")
 
     def remove_selected(self):
@@ -852,15 +796,15 @@ class MainWindow(QMainWindow):
     # ---------------- AI로 읽기 (여러 회사 동시) ----------------
     def run_ai(self):
         if not self.images:
-            QMessageBox.information(self, APP_TITLE, "먼저 장바구니 사진을 넣어 주세요.")
+            MessageBox.information(self, APP_TITLE, "먼저 장바구니 사진을 넣어 주세요.")
             return
         configs = self.s.active_configs()
         if not configs:
-            QMessageBox.information(self, APP_TITLE, "설정에서 API 키를 먼저 넣어 주세요.")
+            MessageBox.information(self, APP_TITLE, "설정에서 API 키를 먼저 넣어 주세요.")
             self.open_settings()
             return
-        if self.table.rowCount() and QMessageBox.question(
-                self, APP_TITLE, "지금 표의 내용을 새로 읽은 내용으로 바꿀까요?") != QMessageBox.Yes:
+        if self.table.rowCount() and MessageBox.question(
+                self, APP_TITLE, "지금 표의 내용을 새로 읽은 내용으로 바꿀까요?") != MessageBox.Yes:
             return
         self.run_id += 1
         self.cfg_order = [c["provider"] for c in configs]
@@ -876,7 +820,7 @@ class MainWindow(QMainWindow):
         self.wait_timer.start(PREFER_SECONDS * 1000)
 
     def _read_crash(self, msg):
-        QMessageBox.warning(self, "AI 읽기 실패", msg)
+        MessageBox.warning(self, "AI 읽기 실패", msg)
 
     def _wait_over(self):
         self.waited = True
@@ -913,7 +857,7 @@ class MainWindow(QMainWindow):
                 self._reset_run_btn()
                 self.wait_timer.stop()
                 msg = "\n\n".join(f"[{short_name(p)}] {e}" for p, e in self.errors.items())
-                QMessageBox.warning(self, "AI 읽기 실패", "연결한 AI가 모두 실패했습니다.\n\n" + msg)
+                MessageBox.warning(self, "AI 읽기 실패", "연결한 AI가 모두 실패했습니다.\n\n" + msg)
                 return
         if self.filled_by:
             self._verify_others()
@@ -981,8 +925,8 @@ class MainWindow(QMainWindow):
     def _switch_clicked(self):
         p = getattr(self, "switch_target", None)
         if p and p in self.results:
-            if QMessageBox.question(self, APP_TITLE, f"직접 고친 내용이 사라집니다. {short_name(p)} 결과로 바꿀까요?") \
-                    != QMessageBox.Yes:
+            if MessageBox.question(self, APP_TITLE, f"직접 고친 내용이 사라집니다. {short_name(p)} 결과로 바꿀까요?") \
+                    != MessageBox.Yes:
                 return
             self.verified.add(self.filled_by)
             self._fill_from(p)
@@ -997,7 +941,7 @@ class MainWindow(QMainWindow):
         it = QTableWidgetItem(str(text))
         if not editable:
             it.setFlags(it.flags() & ~Qt.ItemIsEditable)
-            it.setForeground(QColor("#5b6478"))
+            it.setForeground(QColor(theme.SUB))
         if right:
             it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
         if data is not None:
@@ -1145,10 +1089,10 @@ class MainWindow(QMainWindow):
     def write_with_ai(self):
         rows = self.rows()
         if not rows:
-            QMessageBox.information(self, APP_TITLE, "먼저 장바구니를 읽어 품목내역을 채워 주세요.")
+            MessageBox.information(self, APP_TITLE, "먼저 장바구니를 읽어 품목내역을 채워 주세요.")
             return
         if not self.purpose.text().strip():
-            QMessageBox.information(self, APP_TITLE, "'품의 목적'을 한 줄 적어 주세요.\n예: 과학탐구반 실험 활동")
+            MessageBox.information(self, APP_TITLE, "'품의 목적'을 한 줄 적어 주세요.\n예: 과학탐구반 실험 활동")
             self.purpose.setFocus()
             return
         configs = self.s.active_configs()
@@ -1182,7 +1126,7 @@ class MainWindow(QMainWindow):
     def _write_fail(self, msg):
         self.write_btn.setEnabled(True)
         self.write_btn.setText("✨ AI로 제목·개요 쓰기")
-        QMessageBox.warning(self, "AI 본문 쓰기", msg)
+        MessageBox.warning(self, "AI 본문 쓰기", msg)
 
     def update_bytes(self):
         tb = core.edufine_bytes(self.title_edit.text())
@@ -1203,33 +1147,32 @@ class MainWindow(QMainWindow):
     def save_xlsx(self):
         rows = self.rows()
         if not rows:
-            QMessageBox.information(self, APP_TITLE, "표에 품목이 없습니다.")
+            MessageBox.information(self, APP_TITLE, "표에 품목이 없습니다.")
             return
         zero = [r.name for r in rows if r.amount <= 0]
-        if zero and QMessageBox.question(
+        if zero and MessageBox.question(
                 self, APP_TITLE, "금액이 0원인 줄이 있습니다:\n" + "\n".join(zero[:5]) + "\n\n그래도 저장할까요?"
-        ) != QMessageBox.Yes:
+        ) != MessageBox.Yes:
             return
         try:
             path = save_excel(rows, self.s.save_dir(), self.purpose.text())
         except PermissionError:
-            QMessageBox.warning(self, APP_TITLE, "저장하지 못했습니다. 같은 이름의 엑셀 파일이 열려 있으면 닫고 다시 시도해 주세요.")
+            MessageBox.warning(self, APP_TITLE, "저장하지 못했습니다. 같은 이름의 엑셀 파일이 열려 있으면 닫고 다시 시도해 주세요.")
             return
         except Exception as e:
-            QMessageBox.warning(self, APP_TITLE, f"저장하지 못했습니다.\n{e}")
+            MessageBox.warning(self, APP_TITLE, f"저장하지 못했습니다.\n{e}")
             return
         self.statusBar().showMessage(f"저장했습니다: {path}", 8000)
         if self.s["open_folder_after_save"] and sys.platform == "win32":
             subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
         else:
-            QMessageBox.information(self, APP_TITLE, f"저장했습니다.\n{path}")
+            MessageBox.information(self, APP_TITLE, f"저장했습니다.\n{path}")
 
 
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_TITLE)
-    app.setStyle("Fusion")
-    app.setStyleSheet(STYLE)
+    theme.apply(app)
     win = MainWindow()
     win.show()
     try:  # exe로 켤 때 보이는 '켜는 중' 화면 닫기
@@ -1238,7 +1181,7 @@ def main():
     except Exception:
         pass
     if not win.s["privacy_notice_seen"]:
-        QMessageBox.information(win, "처음 사용 안내", PRIVACY_TEXT)
+        MessageBox.information(win, "처음 사용 안내", PRIVACY_TEXT)
         win.s["privacy_notice_seen"] = True
         win.s.save()
         if not win.s.active_configs():

@@ -2,7 +2,9 @@
 
 - 붙여넣은 API 키의 앞부분을 보고 어느 회사 키인지 자동으로 알아낸다.
 - [연결 확인] 때 그 회사의 모델 목록을 받아 사진 읽기에 알맞은 모델을 자동으로 고른다.
-- 장바구니 사진을 한 번의 요청으로 보내 품목 JSON을 받는다.
+- 요청은 모두 _call 하나로 보내고, 그 위에서 두 가지로 쓴다.
+  · 품의: analyze_provider(장바구니 사진 → 품목, 여러 회사에 동시에), write_body(제목·개요)
+  · 공문: ask(먼저 쓸 회사부터 차례로, 답을 검사해 안 맞으면 다음 모델·회사로)
 - 서버가 바쁘면 잠깐 기다렸다 다시 하고, 그래도 안 되면 같은 회사의 다른 모델로 바꾼다.
 외부 라이브러리 없이 파이썬 기본 urllib만 사용한다.
 """
@@ -13,6 +15,8 @@ import ssl
 import time
 import urllib.error
 import urllib.request
+
+from ai_text import ParseError, parse_json
 
 PROVIDER_NAMES = {
     "gemini": "구글 Gemini (무료)",
@@ -31,6 +35,9 @@ OPENAI_STYLE = {
     "openrouter": "https://openrouter.ai/api/v1",
 }
 
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta"
+ANTHROPIC_URL = "https://api.anthropic.com/v1"
+
 DEFAULT_MODELS = {
     "gemini": "gemini-flash-latest",
     "groq": "qwen/qwen3.8-27b",
@@ -48,6 +55,10 @@ VISION_PREFS = {
 
 LIST_TIMEOUT = 20
 ANALYZE_TIMEOUT = 90
+ASK_TIMEOUT = 45
+ASK_TEMPERATURE = 0.2     # 공문 쓰기에서 Groq 에만: 낮을수록 같은 메모에 같은 답. Gemini 는 기본값을 권장해 건드리지 않음
+ASK_MAX_IMAGES = 3        # 공문 사진: Groq 무료는 한 번에 3장까지
+USER_AGENT = "GongmunDoumi/2.0"
 
 # ------------------------------------------------------------------
 # 프로그램에 고정해 둔 AI 지시문 (사용자가 바꾸지 않는 부분)
@@ -127,6 +138,10 @@ class AIError(Exception):
         self.code = code
 
 
+def short_name(provider):
+    return PROVIDER_NAMES.get(provider, provider).split(" (")[0]
+
+
 # ------------------------------------------------------------------
 def detect_provider(key: str) -> str:
     key = (key or "").strip()
@@ -152,10 +167,31 @@ def _ssl_context():
     return ctx
 
 
-def _request(url, headers=None, body=None, timeout=ANALYZE_TIMEOUT):
+# 키처럼 보이는 글자 (구글 AIza…·AQ.…, Groq gsk_…, sk-…)
+_KEY_LIKE = re.compile(r"(AIza[0-9A-Za-z_\-]{20,}|AQ\.[0-9A-Za-z_\-\.]{20,}|gsk_[0-9A-Za-z]{20,}|sk-[0-9A-Za-z_\-]{20,})")
+
+
+def mask(text, secrets=()):
+    """오류 글에 키가 섞여 나와도 화면에 보이지 않게 가린다."""
+    s = str(text)
+    for k in secrets:
+        if k and len(k) >= 8:
+            s = s.replace(k, "(키 가림)")
+    return _KEY_LIKE.sub("(키 가림)", s)
+
+
+def _auth_headers(provider, key):
+    if provider == "gemini":
+        return {"x-goog-api-key": key}
+    if provider == "anthropic":
+        return {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    return {"Authorization": "Bearer " + key}
+
+
+def _request(url, provider, key, body=None, timeout=ANALYZE_TIMEOUT):
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    h = {"Content-Type": "application/json", "User-Agent": "PumuiDoumi/1.0"}
-    h.update(headers or {})
+    h = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
+    h.update(_auth_headers(provider, key))
     req = urllib.request.Request(url, data=data, headers=h, method="POST" if data else "GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
@@ -165,32 +201,41 @@ def _request(url, headers=None, body=None, timeout=ANALYZE_TIMEOUT):
             detail = e.read().decode("utf-8", "replace")
         except Exception:
             detail = ""
-        raise AIError(_friendly_http_error(e.code, detail), e.code) from None
+        code = 401 if _is_key_problem(e.code, detail) else e.code
+        raise AIError(friendly_http_error(e.code, mask(detail, [key])), code) from None
     except urllib.error.URLError as e:
         if "timed out" in str(e.reason).lower():
-            raise AIError("AI 응답이 너무 오래 걸려 중단했습니다.", 504) from None
-        raise AIError("인터넷 연결을 확인해 주세요. (AI 서버에 접속하지 못했습니다)\n" + str(e.reason)) from None
+            raise AIError("AI 답이 너무 오래 걸려 그만두었어요.", 504) from None
+        raise AIError("인터넷 연결을 확인해 주세요. (AI 서버에 접속하지 못했어요)\n" + mask(e.reason, [key])) from None
+    except json.JSONDecodeError:
+        raise AIError("AI 서버 답을 읽지 못했어요.", 502) from None
     except (TimeoutError, OSError) as e:
         if "timed out" in str(e).lower() or isinstance(e, TimeoutError):
-            raise AIError("AI 응답이 너무 오래 걸려 중단했습니다.", 504) from None
-        raise AIError(f"연결 중 문제가 생겼습니다. ({e})") from None
+            raise AIError("AI 답이 너무 오래 걸려 그만두었어요.", 504) from None
+        raise AIError("연결 중 문제가 생겼어요. (" + mask(e, [key]) + ")") from None
 
 
-def _friendly_http_error(code, detail):
-    low = detail.lower()
-    if code in (401, 403) or "api_key_invalid" in low or "api key not valid" in low or "invalid x-api-key" in low:
-        msg = "API 키가 올바르지 않거나 권한이 없습니다. 설정에서 키와 'AI 회사'를 다시 확인해 주세요."
+def _is_key_problem(code, detail):
+    low = (detail or "").lower()
+    return code in (401, 403) or any(k in low for k in (
+        "api_key_invalid", "api key not valid", "invalid x-api-key", "invalid api key"))
+
+
+def friendly_http_error(code, detail=""):
+    low = (detail or "").lower()
+    if _is_key_problem(code, detail):
+        msg = "키가 올바르지 않아요. 설정에서 키를 다시 복사해 넣어 주세요. (앞뒤 빈칸, 빠진 글자, 회사 확인)"
     elif code == 404:
-        msg = "선택한 AI 모델을 찾을 수 없습니다. 설정에서 [연결 확인]을 다시 눌러 모델을 새로 골라 주세요."
+        msg = "AI 모델을 찾을 수 없어요. 설정에서 [연결 확인]을 다시 눌러 모델을 새로 골라 주세요."
     elif code == 429 or "quota" in low:
-        msg = "사용 한도를 넘었습니다. 잠시 후 다시 시도하거나, 설정에서 다른 회사 키를 써 보세요. (무료 키는 1분·하루 사용량 제한이 있습니다)"
+        msg = "사용 한도를 넘었어요. 1~2분 뒤에 다시 하거나 다른 회사 키를 써 보세요. (무료 키는 1분·하루 사용량 제한이 있어요)"
     elif code == 413:
-        msg = "사진이 너무 큽니다. 장바구니를 몇 장으로 나눠 캡처해 주세요."
+        msg = "사진이 너무 커요. 필요한 부분만 캡처하거나 몇 장으로 나눠 주세요."
     elif code >= 500:
-        msg = "AI 회사 서버가 지금 바쁩니다. 잠시 후 다시 시도해 주세요."
+        msg = "AI 회사 서버가 지금 바빠요. 잠시 후 다시 해 주세요."
     else:
-        msg = f"AI 요청이 실패했습니다. (오류 코드 {code})"
-    short = re.sub(r"\s+", " ", detail)[:300]
+        msg = f"AI 요청이 실패했어요. (오류 번호 {code})"
+    short = re.sub(r"\s+", " ", detail or "")[:300]
     return msg + ("\n\n[자세한 내용] " + short if short else "")
 
 
@@ -205,17 +250,14 @@ def _version_key(name):
 def list_models(provider, key):
     """[(모델 이름, 사진을 읽을 수 있는지 True/False/None)]"""
     if provider == "gemini":
-        res = _request("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
-                       headers={"x-goog-api-key": key}, timeout=LIST_TIMEOUT)
+        res = _request(GEMINI_URL + "/models?pageSize=1000", provider, key, timeout=LIST_TIMEOUT)
         return [(m.get("name", "").replace("models/", ""), None) for m in res.get("models", [])
                 if "generateContent" in m.get("supportedGenerationMethods", [])]
     if provider == "anthropic":
-        res = _request("https://api.anthropic.com/v1/models?limit=100",
-                       headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, timeout=LIST_TIMEOUT)
+        res = _request(ANTHROPIC_URL + "/models?limit=100", provider, key, timeout=LIST_TIMEOUT)
         return [(m.get("id"), True) for m in res.get("data", [])]
     if provider in OPENAI_STYLE:
-        res = _request(OPENAI_STYLE[provider] + "/models", headers={"Authorization": "Bearer " + key},
-                       timeout=LIST_TIMEOUT)
+        res = _request(OPENAI_STYLE[provider] + "/models", provider, key, timeout=LIST_TIMEOUT)
         out = []
         for m in res.get("data", []):
             vision = None
@@ -230,11 +272,11 @@ def list_models(provider, key):
 
 
 _GEMINI_BAD = ("tts", "image", "live", "audio", "embed", "preview", "exp", "thinking", "omni",
-               "banana", "native", "robotics", "computer", "learnlm", "aqa")
+               "banana", "native", "robotics", "computer", "learnlm", "aqa", "transcribe")
 
 
 def pick_models(provider, models):
-    """(기본 모델, 대신 쓸 모델 목록, 설정 화면에 보여 줄 목록)"""
+    """사진을 읽는 모델 고르기 (품의) → (기본 모델, 대신 쓸 모델 목록, 설정 화면에 보여 줄 목록)"""
     names = [m for m, _ in models if m]
     vision = {m: v for m, v in models}
 
@@ -300,84 +342,178 @@ def pick_models(provider, models):
     return DEFAULT_MODELS.get(provider, ""), [], []
 
 
-def test_connection(key, provider=""):
-    """키 확인 → (provider, 기본 모델, 화면용 모델 목록, 대신 쓸 모델 목록)"""
-    provider = provider or detect_provider(key)
-    if not provider:
-        raise AIError("키 모양을 알아볼 수 없습니다.\n설정의 'AI 회사'에서 회사를 직접 골라 주세요.\n"
-                      "(Mistral 키는 모양이 정해져 있지 않아 꼭 직접 골라야 합니다)")
-    chosen, fallbacks, shown = pick_models(provider, list_models(provider, key))
-    return provider, chosen, shown, fallbacks
+def pick_text_models(provider, models):
+    """글 쓰는 모델 고르기 (공문) → {"model": 글 쓰기 기본, "fallbacks": [대신 쓸 모델], "vision": [사진도 읽는 모델]}
 
-
-# ------------------------------------------------------------------
-# 사진 → 품목 JSON
-# ------------------------------------------------------------------
-def _parse_json(text):
-    text = (text or "").strip()
-    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()   # 생각 과정을 출력하는 모델 대비
-    text = re.sub(r"^```(?:json)?", "", text).strip()
-    text = re.sub(r"```$", "", text).strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end < 0:
-        raise AIError("AI가 표 형식(JSON)으로 답하지 않았습니다. 다시 시도해 주세요.\n\n" + text[:300], 422)
-    try:
-        return json.loads(text[start:end + 1])
-    except json.JSONDecodeError:
-        raise AIError("AI 답변을 읽지 못했습니다. 다시 시도해 주세요.\n\n" + text[:300], 422) from None
-
-
-def analyze_images(provider, key, model, images):
-    """images: [(mime, bytes), ...]  → dict"""
-    if not images:
-        raise AIError("장바구니 사진이 없습니다.")
-    model = model or DEFAULT_MODELS.get(provider, "")
-    b64s = [(mime, base64.b64encode(data).decode("ascii")) for mime, data in images]
+    vision 이 빈 목록이면 model·fallbacks 가 사진도 읽을 수 있다는 뜻 (Gemini·Claude·ChatGPT)."""
+    names = [m for m, _ in models if m]
+    vision = {m: v for m, v in models}
 
     if provider == "gemini":
-        parts = [{"text": EXTRACT_PROMPT}]
-        parts += [{"inline_data": {"mime_type": m, "data": d}} for m, d in b64s]
-        parts.append({"text": USER_TEXT})
+        ok = [m for m in names if m.startswith("gemini-") and not any(x in m for x in _GEMINI_BAD)]
+        flash = sorted([m for m in ok if "flash" in m and "lite" not in m and "latest" not in m],
+                       key=_version_key, reverse=True)
+        lite = sorted([m for m in ok if "flash-lite" in m and "latest" not in m], key=_version_key, reverse=True)
+        gemma = sorted([m for m in names if m.startswith("gemma-") and m.endswith("-it")
+                        and not re.search(r"-(1b|270m|e2b|e4b)-", m)], key=_version_key, reverse=True)
+        chosen = "gemini-flash-latest" if "gemini-flash-latest" in names else (flash[0] if flash else "")
+        if not chosen:
+            raise AIError("지금 Gemini에서 쓸 수 있는 모델을 찾지 못했어요.", 404)
+        fallbacks = [m for m in flash if m != chosen][:2] + lite[:1]
+        return {"model": chosen, "fallbacks": fallbacks, "vision": []}
+
+    if provider == "groq":
+        low = {m: m.lower() for m in names}
+        bad = ("guard", "whisper", "orpheus", "tts", "allam", "compound")
+
+        def is_vision(m):
+            s = low[m]
+            return ("qwen" in s and ("vl" in s or re.search(r"qwen\d", s.replace("/", "")))) or \
+                any(k in s for k in ("scout", "maverick", "vision", "-vl", "muse"))
+
+        def text_rank(m):          # 글 쓰기: 큰 gpt-oss → 사진도 읽는 qwen 등 → llama → 작은 gpt-oss
+            s = low[m]
+            if "gpt-oss-120b" in s:
+                return 0
+            if is_vision(m):
+                return 1
+            if "llama" in s and ("70b" in s or "versatile" in s):
+                return 2
+            if "gpt-oss" in s:
+                return 3
+            return 9
+        usable = [m for m in names if not any(b in low[m] for b in bad)]
+        text = sorted([m for m in usable if text_rank(m) < 9],
+                      key=lambda m: (text_rank(m), [-v for v in _version_key(m)]))
+        vis = sorted([m for m in usable if is_vision(m)], key=lambda m: [-v for v in _version_key(m)])
+        if not text:
+            raise AIError("지금 Groq에서 글을 쓸 수 있는 모델을 찾지 못했어요.", 404)
+        return {"model": text[0], "fallbacks": text[1:3], "vision": vis[:2]}
+
+    if provider == "mistral":
+        pref = ["mistral-small-latest", "mistral-medium-latest", "mistral-large-latest"]
+        avail = [m for m in pref if m in names] or ["mistral-small-latest"]
+        vis = [m for m in avail if vision.get(m)] + sorted(
+            [m for m in names if vision.get(m) and "latest" in m and m not in avail], key=_version_key, reverse=True)
+        return {"model": avail[0], "fallbacks": avail[1:2], "vision": vis[:2]}
+
+    if provider == "openrouter":
+        free = [m for m in names if m.endswith(":free")]
+        rank = ("qwen", "gemini", "gemma", "llama-4", "mistral", "nemotron")
+        free.sort(key=lambda m: next((i for i, k in enumerate(rank) if k in m), 99))
+        if not free:
+            raise AIError("지금 OpenRouter에 무료 모델이 없어요. 다른 회사 키를 써 주세요.")
+        return {"model": free[0], "fallbacks": free[1:3], "vision": [m for m in free if vision.get(m)][:2]}
+
+    if provider == "anthropic":
+        haiku = sorted([m for m in names if "haiku" in m], key=_version_key, reverse=True)
+        chosen = haiku[0] if haiku else (names[0] if names else "")
+        if not chosen:
+            raise AIError("Claude 모델 목록이 비어 있어요.", 404)
+        return {"model": chosen, "fallbacks": [], "vision": []}
+
+    if provider == "openai":
+        mini = sorted([m for m in names if re.fullmatch(r"gpt-\d+(\.\d+)?-mini", m)], key=_version_key, reverse=True)
+        if not mini:
+            raise AIError("ChatGPT 모델 목록에서 알맞은 모델을 찾지 못했어요.", 404)
+        return {"model": mini[0], "fallbacks": mini[1:2], "vision": []}
+
+    raise AIError("알 수 없는 AI 회사예요.")
+
+
+def text_models(key, provider):
+    """모델 목록을 새로 받아 글 쓰는 모델을 고른다 → pick_text_models 와 같은 모양"""
+    return pick_text_models(provider, list_models(provider, key))
+
+
+def test_connection(key, provider=""):
+    """키 확인 → (provider, {"model", "fallbacks", "shown": 화면용 목록, "text": 글 쓰는 모델 또는 None})
+    model·fallbacks 는 사진을 읽는 모델(품의), text 는 공문 쓰기용."""
+    provider = provider or detect_provider(key)
+    if not provider:
+        raise AIError("키 모양으로 회사를 알 수 없어요. 설정의 '기타 회사'에서 회사를 직접 골라 주세요.")
+    models = list_models(provider, key)
+    chosen, fallbacks, shown = pick_models(provider, models)
+    try:
+        text = pick_text_models(provider, models)
+    except AIError:
+        text = None          # 글 쓰는 모델은 공문을 쓸 때 다시 찾는다
+    return provider, {"model": chosen, "fallbacks": fallbacks, "shown": shown, "text": text}
+
+
+# ------------------------------------------------------------------
+# 글(+사진) 한 번 보내기 — 품의·공문이 함께 쓴다
+# ------------------------------------------------------------------
+def _parse_json(text):
+    try:
+        return parse_json(text)
+    except ParseError as e:
+        raise AIError(str(e), 422) from None
+
+
+def _call(provider, key, model, prompt, images=(), after="", json_for=("openai", "groq"),
+          temperature=None, max_tokens=4000, timeout=ASK_TIMEOUT):
+    """images: [(mime, bytes)]. AI 가 쓴 글자를 그대로 돌려준다.
+
+    after: 사진 뒤에 붙이는 짧은 부탁 (있으면 prompt 는 규칙, after 는 부탁)
+    json_for: JSON 으로만 답하게 강제할 OpenAI 방식 회사 / temperature: Groq 에만 쓴다"""
+    b64s = [(mime, base64.b64encode(data).decode("ascii")) for mime, data in images]
+    if provider == "gemini":
+        parts = [{"text": prompt}] + [{"inline_data": {"mime_type": m, "data": d}} for m, d in b64s]
+        if after:
+            parts.append({"text": after})
         body = {"contents": [{"role": "user", "parts": parts}]}
         if not model.startswith("gemma"):          # Gemma 모델은 JSON 강제 기능이 없음
             body["generationConfig"] = {"responseMimeType": "application/json"}
-        res = _request(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                       headers={"x-goog-api-key": key}, body=body)
+        res = _request(f"{GEMINI_URL}/models/{model}:generateContent", provider, key, body, timeout)
         try:
             cand = res["candidates"][0]
-            text = "".join(p.get("text", "") for p in cand["content"]["parts"] if not p.get("thought"))
-        except (KeyError, IndexError):
-            reason = json.dumps(res.get("promptFeedback", res), ensure_ascii=False)[:300]
-            raise AIError("AI가 답을 주지 않았습니다.\n" + reason, 422) from None
-        return _parse_json(text)
+            return "".join(p.get("text", "") for p in cand["content"]["parts"] if not p.get("thought"))
+        except (KeyError, IndexError, TypeError):
+            reason = json.dumps(res.get("promptFeedback") or res.get("candidates") or "", ensure_ascii=False)[:200]
+            raise AIError("AI가 답을 주지 않았어요. " + reason, 422) from None
 
     if provider == "anthropic":
         content = [{"type": "image", "source": {"type": "base64", "media_type": m, "data": d}} for m, d in b64s]
-        content.append({"type": "text", "text": USER_TEXT})
-        res = _request("https://api.anthropic.com/v1/messages",
-                       headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
-                       body={"model": model, "max_tokens": 8000, "system": EXTRACT_PROMPT,
-                             "messages": [{"role": "user", "content": content}]})
-        text = "".join(b.get("text", "") for b in res.get("content", []) if b.get("type") == "text")
-        return _parse_json(text)
+        content.append({"type": "text", "text": after or prompt})
+        body = {"model": model, "max_tokens": max_tokens, "messages": [{"role": "user", "content": content}]}
+        if after:
+            body["system"] = prompt
+        res = _request(ANTHROPIC_URL + "/messages", provider, key, body, timeout)
+        return "".join(b.get("text", "") for b in res.get("content", []) if b.get("type") == "text")
 
     if provider in OPENAI_STYLE:
-        content = [{"type": "text", "text": EXTRACT_PROMPT + "\n\n" + USER_TEXT}]
-        content += [{"type": "image_url", "image_url": {"url": f"data:{m};base64,{d}"}} for m, d in b64s]
+        text = prompt + ("\n\n" + after if after else "")
+        content = text
+        if b64s:
+            content = [{"type": "text", "text": text}]
+            content += [{"type": "image_url", "image_url": {"url": f"data:{m};base64,{d}"}} for m, d in b64s]
         body = {"model": model, "messages": [{"role": "user", "content": content}]}
-        if provider == "openai":
+        if provider == "groq" and temperature is not None:
+            body["temperature"] = temperature
+        if provider in json_for:
             body["response_format"] = {"type": "json_object"}
-        res = _request(OPENAI_STYLE[provider] + "/chat/completions",
-                       headers={"Authorization": "Bearer " + key}, body=body)
+        res = _request(OPENAI_STYLE[provider] + "/chat/completions", provider, key, body, timeout)
         try:
             text = res["choices"][0]["message"]["content"]
             if isinstance(text, list):
                 text = "".join(c.get("text", "") for c in text if isinstance(c, dict))
+            return text or ""
         except (KeyError, IndexError, TypeError):
-            raise AIError("AI가 답을 주지 않았습니다.", 422) from None
-        return _parse_json(text)
+            raise AIError("AI가 답을 주지 않았어요.", 422) from None
 
-    raise AIError("설정에서 API 키를 먼저 넣어 주세요.")
+    raise AIError("알 수 없는 AI 회사예요. 설정에서 API 키를 확인해 주세요.")
+
+
+# ------------------------------------------------------------------
+# 품의: 사진 → 품목 JSON
+# ------------------------------------------------------------------
+def analyze_images(provider, key, model, images):
+    """images: [(mime, bytes), ...]  → dict"""
+    if not images:
+        raise AIError("장바구니 사진이 없습니다.")
+    return _parse_json(_call(provider, key, model or DEFAULT_MODELS.get(provider, ""), EXTRACT_PROMPT, images,
+                             after=USER_TEXT, json_for=("openai",), max_tokens=8000, timeout=ANALYZE_TIMEOUT))
 
 
 # ------------------------------------------------------------------
@@ -470,7 +606,8 @@ def analyze_provider(cfg, images):
     except AIError as e:
         if e.code != 404:
             raise
-        _, chosen, _, fb = test_connection(cfg["key"], cfg["provider"])
+        _, picked = test_connection(cfg["key"], cfg["provider"])
+        chosen, fb = picked["model"], picked["fallbacks"]
         out = _analyze_provider(dict(cfg, model=chosen, fallbacks=fb), images)
         out["_new_model"] = {"provider": cfg["provider"], "model": chosen, "fallbacks": fb}
         return out
@@ -627,36 +764,6 @@ BODY_PROMPT = """너는 한국 중학교 교사가 에듀파인에 올리는 '�
 """
 
 
-def _text_call(provider, key, model, prompt):
-    if provider == "gemini":
-        body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}]}
-        if not model.startswith("gemma"):
-            body["generationConfig"] = {"responseMimeType": "application/json"}
-        res = _request(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                       headers={"x-goog-api-key": key}, body=body, timeout=45)
-        try:
-            return "".join(p.get("text", "") for p in res["candidates"][0]["content"]["parts"] if not p.get("thought"))
-        except (KeyError, IndexError):
-            raise AIError("AI가 답을 주지 않았습니다.", 422) from None
-    if provider == "anthropic":
-        res = _request("https://api.anthropic.com/v1/messages",
-                       headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
-                       body={"model": model, "max_tokens": 2000, "messages": [{"role": "user", "content": prompt}]},
-                       timeout=45)
-        return "".join(b.get("text", "") for b in res.get("content", []) if b.get("type") == "text")
-    if provider in OPENAI_STYLE:
-        body = {"model": model, "messages": [{"role": "user", "content": prompt}]}
-        if provider in ("openai", "groq"):
-            body["response_format"] = {"type": "json_object"}
-        res = _request(OPENAI_STYLE[provider] + "/chat/completions",
-                       headers={"Authorization": "Bearer " + key}, body=body, timeout=45)
-        try:
-            return res["choices"][0]["message"]["content"]
-        except (KeyError, IndexError):
-            raise AIError("AI가 답을 주지 않았습니다.", 422) from None
-    raise AIError("알 수 없는 AI 회사입니다.")
-
-
 def write_body(configs, facts, progress=None):
     """facts: purpose, use_date, store, items, summary, budget, related, attach → {"title", "body"}"""
     if not configs:
@@ -671,7 +778,7 @@ def write_body(configs, facts, progress=None):
             if progress:
                 progress(f"{PROVIDER_NAMES.get(p, p).split(' (')[0]}가 본문을 쓰는 중…")
             try:
-                data = _parse_json(_text_call(p, cfg["key"], m, prompt))
+                data = _parse_json(_call(p, cfg["key"], m, prompt, max_tokens=2000))
                 title = str(data.get("title") or "").strip()
                 body = str(data.get("body") or "").replace("\\n", "\n").strip()
                 if facts["budget"] not in body:
@@ -685,3 +792,93 @@ def write_body(configs, facts, progress=None):
                     break
     raise AIError("AI로 본문을 쓰지 못했습니다. 기본 틀을 그대로 쓰거나 잠시 후 다시 눌러 주세요.\n\n"
                   + "\n".join(errors))
+
+
+# ------------------------------------------------------------------
+# 공문 쓰기: 먼저 쓸 회사부터 차례로
+# ------------------------------------------------------------------
+def models_for(cfg, with_images):
+    """이번 요청에 차례로 써 볼 모델들. 사진이 있으면 사진을 읽는 모델만."""
+    order = [cfg.get("model") or ""] + list(cfg.get("fallbacks") or [])
+    if with_images and cfg.get("vision"):
+        order = list(cfg["vision"])
+    out = []
+    for m in order:
+        if m and m not in out:
+            out.append(m)
+    return out
+
+
+def _ask_provider(cfg, prompt, images, check, progress):
+    """회사 하나로: 모델마다 (바쁘면 2초 뒤 1번 더) → 다음 모델. 성공하면 (data, model)."""
+    p, key = cfg["provider"], cfg["key"]
+    order = models_for(cfg, bool(images))
+    if not order:
+        raise AIError(f"{short_name(p)}에 쓸 모델이 정해지지 않았어요. 설정에서 [연결 확인]을 눌러 주세요.", 404)
+    if images and p == "groq" and not cfg.get("vision"):
+        raise AIError("지금 Groq에는 사진을 읽는 모델이 없어요.", 404)
+    last = None
+    retried = False                                   # 바쁠 때 다시 하기는 회사마다 1번만 (그다음은 바로 다른 모델로)
+    for mi, m in enumerate(order):
+        for attempt in range(2):                      # 같은 모델은 최대 2번 (바쁠 때만 1번 더)
+            if progress:
+                if attempt:
+                    progress(f"{short_name(p)} 서버가 바빠 한 번 더 시도 중…")
+                elif mi:
+                    progress(f"{short_name(p)}의 다른 모델로 쓰는 중… ({mi + 1}/{len(order)})")
+                else:
+                    progress(f"{short_name(p)}가 쓰는 중…")
+            try:
+                data = _parse_json(_call(p, key, m, prompt, images, temperature=ASK_TEMPERATURE))
+                if check:
+                    check(data)                       # 금액·날짜가 바뀌었으면 AIError(422) → 다음
+                return data, m
+            except AIError as e:
+                last = e
+                if e.code == 401:
+                    raise                             # 키 문제는 다른 모델로 해도 같음
+                if e.code in BUSY_CODES and e.code != 504 and attempt == 0 and not retried:
+                    retried = True
+                    time.sleep(2)
+                    continue
+                if e.code in BUSY_CODES or e.code in NEXT_MODEL_CODES:
+                    break                             # 다음 모델로
+                raise
+    raise last or AIError("AI 요청이 실패했어요.")
+
+
+def ask(configs, prompt, images=(), check=None, progress=None):
+    """먼저 쓸 회사부터 차례로 보내 JSON 하나를 받는다.
+
+    configs: [{"provider", "key", "model", "fallbacks", "vision"}] (settings.text_configs())
+    check(data): 답을 검사해 쓰면 안 되면 AIError 를 낸다 → 다음 모델·회사로
+    돌려주는 값: {"data": dict, "provider": 회사, "model": 모델, "new_models": {회사: 새로 고른 모델}}
+    """
+    if not configs:
+        raise AIError("설정에서 API 키를 먼저 넣어 주세요.")
+    images = list(images or [])
+    if len(images) > ASK_MAX_IMAGES:
+        raise AIError(f"사진은 {ASK_MAX_IMAGES}장까지만 넣을 수 있어요.")
+    errors, new_models = [], {}
+    for cfg in configs:
+        p = cfg["provider"]
+        try:
+            try:
+                data, model = _ask_provider(cfg, prompt, images, check, progress)
+            except AIError as e:
+                if e.code != 404:
+                    raise
+                # 모델 이름이 바뀌었거나 아직 안 골랐음 → 목록을 새로 받아 다시 고르고 한 번 더
+                if progress:
+                    progress(f"{short_name(p)}에서 쓸 모델을 고르는 중…")
+                picked = text_models(cfg["key"], p)
+                new_models[p] = picked
+                data, model = _ask_provider(dict(cfg, **picked), prompt, images, check, progress)
+            return {"data": data, "provider": p, "model": model, "new_models": new_models}
+        except AIError as e:
+            errors.append((p, e))
+    if len(errors) == 1:
+        raise errors[0][1]
+    code = errors[0][1].code
+    raise AIError("연결한 AI가 모두 실패했어요.\n\n" + "\n".join(
+        f"[{short_name(p)}] {str(e).splitlines()[0]}" for p, e in errors), code)
