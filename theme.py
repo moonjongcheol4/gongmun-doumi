@@ -15,10 +15,10 @@ BG = "#F3F4F1"
 CARD = "#FFFFFF"
 BORDER = "#E1E3DD"
 TEXT = "#2B302E"
-SUB = "#6E7572"
+SUB = "#5C6360"   # 바탕 위에서도 대비 4.5:1 이상
 ACCENT = "#2F6F5E"        # 공통 강조 (초록)
 ACCENT_BG = "#E4EFEA"     # 마우스를 올린 버튼, 선택된 줄
-ALERT = "#B4650A"
+ALERT = "#8F4E00"   # 연한 주황 위 대비 5.7:1
 ALERT_BG = "#FCEFD9"
 ERROR = "#C0392B"
 
@@ -72,7 +72,7 @@ QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QAbstractItemView, QHeaderView,
     font-family: '{INPUT_FONT}'; font-size: 10pt;
 }}
 QLineEdit, QPlainTextEdit, QTextEdit, QComboBox {{
-    background: {CARD}; border: 1px solid {BORDER}; border-radius: 6px; padding: 6px 8px;
+    background: {CARD}; border: 1px solid {BORDER}; border-radius: 6px; padding: 6px 8px; min-height: 22px;
     selection-background-color: {ACCENT_BG}; selection-color: {TEXT};
 }}
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {{ border: 1px solid {ACCENT}; }}
@@ -84,14 +84,16 @@ QComboBox QAbstractItemView {{
     selection-background-color: {ACCENT_BG}; selection-color: {TEXT};
 }}
 
-QPushButton {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 6px; padding: 7px 14px; }}
+QPushButton {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 6px; padding: 7px 14px; min-height: 24px; }}
 QPushButton:hover {{ background: {ACCENT_BG}; }}
+QPushButton:pressed {{ background: #CFE3DA; }}
 QPushButton:focus {{ border: 1px solid {ACCENT}; }}
 QPushButton:disabled {{ color: {SUB}; background: {BG}; }}
-QPushButton#small {{ padding: 5px 10px; }}
+QPushButton#small {{ padding: 5px 10px; min-height: 22px; }}
 QPushButton#template {{ text-align: left; padding: 8px 14px; }}
 QPushButton#primary {{ background: {MAIN}; color: #FFFFFF; border: 1px solid {MAIN}; padding: 9px 18px; }}
 QPushButton#primary:hover {{ background: {MAIN_HOVER}; }}
+QPushButton#primary:pressed {{ background: #1F2D4B; }}
 QPushButton#primary:disabled {{ background: {SUB}; border-color: {SUB}; color: #FFFFFF; }}
 
 QTableWidget {{
