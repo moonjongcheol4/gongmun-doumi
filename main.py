@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 import ai_client
 import core
 import samtheme
+import smooth
 import theme
 from ai_client import short_name
 from ai_page import AIPage
@@ -1172,11 +1173,13 @@ class MainWindow(QMainWindow):
 
 
 def main():
+    smooth.before_app()          # 윈도우에서 글자를 또렷하게 (QApplication 전에)
     app = QApplication(sys.argv)
     app.setApplicationName(APP_TITLE)
     theme.apply(app)
     win = MainWindow()
     win.show()
+    smooth.install(app, win)     # 부드러운 스크롤·화면 전환
     try:  # exe로 켤 때 보이는 '켜는 중' 화면 닫기
         import pyi_splash
         pyi_splash.close()
