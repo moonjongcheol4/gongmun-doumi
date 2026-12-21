@@ -26,7 +26,7 @@ from theme import MessageBox
 from ui_common import qimage_to_jpeg, run_in_thread
 
 APP_TITLE = "공문"
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif")
 MAX_IMAGES = 10
