@@ -99,7 +99,7 @@ class DropList(QListWidget):
             from PySide6.QtGui import QFont, QPainter
             p = QPainter(self.viewport())
             p.setPen(QColor(theme.SUB))
-            p.setFont(QFont(theme.jua, 10))
+            p.setFont(smooth._smooth_font(QFont(theme.jua, 10)))
             p.drawText(self.viewport().rect(), Qt.AlignCenter,
                        "장바구니를 캡처한 뒤 Ctrl+V\n또는 사진·PDF 파일을 끌어다 놓기")
 
@@ -1177,6 +1177,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_TITLE)
     theme.apply(app)
+    smooth.smooth_text(app)      # 글자를 부드럽게 (창을 만들기 전에)
     win = MainWindow()
     win.show()
     smooth.install(app, win)     # 부드러운 스크롤·화면 전환

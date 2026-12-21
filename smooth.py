@@ -9,16 +9,16 @@
     smooth.install(app, win)     # 창을 띄운 '뒤'에 한 번
 
 하는 일
-    1. 글자 또렷하게: 윈도우에서 Qt 6.8부터 바뀐 글자 그리기(DirectWrite) 대신, 윈도우 기본 프로그램과
-       같은 방식(GDI·ClearType)으로 그린다. 작은 한글 글씨가 울퉁불퉁하게 보이던 것을 막는다.
+    1. 글자 부드럽게: Qt는 작은 글씨를 픽셀 칸에 억지로 맞춰 그려서(힌팅) 한글 획이 울퉁불퉁해 보인다.
+       맞추지 않고 부드럽게 그리게 해서 한결·QR·성적(GDI+ 부드러운 글씨)과 같은 느낌으로 만든다.
     2. 휠 스크롤 부드럽게: 휠 한 칸에 '툭' 뛰지 않고 짧게 미끄러지듯 움직인다. 굴리는 중에 또 굴리면
        멈추지 않고 이어서 간다(끊기지 않음). 터치패드처럼 원래 부드럽게 오는 스크롤은 그대로 둔다.
     3. 화면(탭·페이지) 바뀔 때: 처음 열 때 버벅이지 않게 미리 준비해 두고, 아주 짧게 스르륵 나타나게 한다.
     윈도우 설정에서 '애니메이션 효과'를 끈 컴퓨터는 2·3의 움직임을 쓰지 않는다.
 """
-import os
 import sys
 
+from PySide6.QtGui import QFont
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, Qt, QTimer, QVariantAnimation
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QApplication, QGraphicsOpacityEffect,
                                QPlainTextEdit, QStackedWidget, QWidget)
@@ -28,9 +28,23 @@ FADE_MS = 140        # 화면이 바뀔 때 나타나는 시간
 
 
 def before_app():
-    """QApplication을 만들기 전에 부른다: 윈도우에서 글자를 GDI(ClearType)로 그리게 한다."""
-    if sys.platform.startswith("win") and not os.environ.get("QT_QPA_PLATFORM"):
-        os.environ["QT_QPA_PLATFORM"] = "windows:fontengine=gdi"
+    """QApplication을 만들기 전에 부른다. (전에는 GDI 글자 그리기로 바꿨지만, 글자가 각지고 색 번짐이 생겨서 뺐다)"""
+    return
+
+
+def _smooth_font(f: QFont) -> QFont:
+    """글자를 칸(픽셀)에 억지로 맞추지 않고 부드럽게 그리게 한다 (한결·QR·성적과 같은 느낌)."""
+    f.setHintingPreference(QFont.PreferNoHinting)
+    f.setStyleStrategy(QFont.StyleStrategy(int(f.styleStrategy().value) | int(QFont.PreferAntialias.value)))
+    return f
+
+
+def smooth_text(app: QApplication, root: QWidget = None):
+    """프로그램 전체 글꼴과, 따로 글꼴을 정한 칸들의 글꼴을 부드럽게 그리기로 바꾼다."""
+    app.setFont(_smooth_font(QFont(app.font())))
+    for w in (root.findChildren(QWidget) if root is not None else []):
+        if w.testAttribute(Qt.WA_SetFont):
+            w.setFont(_smooth_font(QFont(w.font())))
 
 
 def motion_ok() -> bool:
@@ -118,6 +132,7 @@ def _prepare(win: QWidget):
 
 def install(app: QApplication, win: QWidget):
     """창을 띄운 뒤에 부른다."""
+    smooth_text(app, win)
     for view in win.findChildren(QAbstractItemView):     # 목록·표는 칸 단위 대신 픽셀 단위로 스크롤
         view.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         view.verticalScrollBar().setSingleStep(24)
